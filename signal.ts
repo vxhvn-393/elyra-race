@@ -34,12 +34,16 @@ function calculateRsi(values: number[], period = 14): number {
     else losses -= change;
   }
 
-  if (losses === 0 && gains === 0) return 50;
+  if (gains === 0 && losses === 0) return 50;
   if (losses === 0) return 100;
   if (gains === 0) return 0;
 
   const rs = gains / losses;
   return 100 - 100 / (1 + rs);
+}
+
+function flat(reason: string): Signal {
+  return { bias: "flat", strength: 0, reason };
 }
 
 export function signal(
@@ -49,125 +53,95 @@ export function signal(
   const candles = snap.candles;
 
   if (candles.length < 30) {
-    return {
-      bias: "flat",
-      strength: 0,
-      reason: "Not enough candles."
-    };
+    return flat("Not enough candles.");
   }
 
   const closes = candles.map(c => c.c);
-  const price = closes[closes.length - 1];
 
   if (
-    !Number.isFinite(price) ||
-    price <= 0 ||
     closes.some(v => !Number.isFinite(v) || v <= 0)
   ) {
-    return {
-      bias: "flat",
-      strength: 0,
-      reason: "Invalid market data."
-    };
+    return flat("Invalid market data.");
   }
 
-  const recent = closes.slice(-40);
+  const price = closes[closes.length - 1];
+  const previousPrice = closes[closes.length - 4];
 
+  const recent = closes.slice(-40);
   const ema8 = ema(recent, 8);
   const ema21 = ema(recent, 21);
-
   const rsi = calculateRsi(closes, 14);
 
-  const previousPrice = closes[closes.length - 4];
-  const momentumPct = (price - previousPrice) / price;
+  const momentum = (price - previousPrice) / previousPrice;
+  const separation = Math.abs(ema8 - ema21) / price;
 
   if (
     !Number.isFinite(ema8) ||
     !Number.isFinite(ema21) ||
     !Number.isFinite(rsi) ||
-    !Number.isFinite(momentumPct)
+    !Number.isFinite(momentum)
   ) {
-    return {
-      bias: "flat",
-      strength: 0,
-      reason: "Invalid indicator values."
-    };
+    return flat("Invalid indicator values.");
   }
 
-  // Avoid entering when the market is not suitable for trend trading.
   if (regime !== "trending") {
-    return {
-      bias: "flat",
-      strength: 0,
-      reason: "Market filter: " + regime + ". Waiting for a confirmed trend."
-    };
+    return flat("Market filter: " + regime + ". No new entry.");
   }
 
   const bullish = ema8 > ema21 && price > ema21;
   const bearish = ema8 < ema21 && price < ema21;
 
-  // LONG: bullish trend with RSI confirmation.
-  // Small negative momentum is allowed during a mild pullback.
   if (
     bullish &&
     rsi >= 50 &&
-    rsi <= 75 &&
-    momentumPct >= -0.0015
+    rsi <= 70 &&
+    momentum > -0.002
   ) {
-    const separation = Math.abs(ema8 - ema21) / price;
-
     const strength = Math.min(
       0.90,
-      0.60 + separation * 20 + Math.max(0, momentumPct) * 10
+      0.60 + separation * 20 + Math.max(0, momentum) * 10
     );
 
     return {
       bias: "long",
       strength,
       reason:
-        "Bullish trend confirmed: EMA8 above EMA21, price above EMA21, RSI " +
+        "LONG: bullish EMA alignment, RSI " +
         rsi.toFixed(1) +
         ", momentum " +
-        (momentumPct * 100).toFixed(3) +
+        (momentum * 100).toFixed(3) +
         "%."
     };
   }
 
-  // SHORT: bearish trend with RSI confirmation.
-  // Small positive momentum is allowed during a mild pullback.
   if (
     bearish &&
-    rsi >= 25 &&
+    rsi >= 30 &&
     rsi <= 50 &&
-    momentumPct <= 0.0015
+    momentum < 0.002
   ) {
-    const separation = Math.abs(ema21 - ema8) / price;
-
     const strength = Math.min(
       0.90,
-      0.60 + separation * 20 + Math.max(0, -momentumPct) * 10
+      0.60 + separation * 20 + Math.max(0, -momentum) * 10
     );
 
     return {
       bias: "short",
       strength,
       reason:
-        "Bearish trend confirmed: EMA8 below EMA21, price below EMA21, RSI " +
+        "SHORT: bearish EMA alignment, RSI " +
         rsi.toFixed(1) +
         ", momentum " +
-        (momentumPct * 100).toFixed(3) +
+        (momentum * 100).toFixed(3) +
         "%."
     };
   }
 
-  return {
-    bias: "flat",
-    strength: 0,
-    reason:
-      "Trend not fully aligned. RSI " +
-      rsi.toFixed(1) +
-      ", regime " +
-      regime +
-      ". Waiting for a better entry."
-  };
+  return flat(
+    "Trend not sufficiently confirmed. RSI " +
+    rsi.toFixed(1) +
+    ", regime " +
+    regime +
+    "."
+  );
 }
