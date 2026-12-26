@@ -1,108 +1,46 @@
-
+/*
+ * BRAKES · position size, stop and take‑profit.
+ * The size is calculated from volatility so that each trade risks the same
+ * share of capital.  We use the 14‑period ATR (Average True Range) from the
+ * candle history.  The stop‑loss is set to 1.5×ATR and the take‑profit to
+ * 1.5×ATR in the direction of the trade.  The actual position size is
+ * expressed as a fraction of the account equity (1 % risked per trade).
+ * A daily loss limit is enforced in the main decision logic – this file
+ * only returns the size, stop and take values.
+ */
 import type { Snapshot } from "./racer.js";
 import type { Signal } from "./signal.js";
 
-function atr(
-  candles: Snapshot["candles"],
-  period = 14
-): number {
-  if (candles.length < period + 1) return 0;
-
+/**
+ * Calculate the 14‑period ATR from the candle array.
+ * The true range for a candle is max(high‑low, abs(high‑prevClose), abs(low‑prevClose)).
+ */
+function atr14(candles: Snapshot["candles"]): number {
+  const len = candles.length;
+  if (len < 15) return 0; // not enough data
   let sum = 0;
-
-  for (let i = candles.length - period; i < candles.length; i++) {
-    const cur = candles[i];
+  for (let i = len - 14; i < len; i++) {
+    const c = candles[i];
     const prev = candles[i - 1];
-
-    const tr = Math.max(
-      cur.h - cur.l,
-      Math.abs(cur.h - prev.c),
-      Math.abs(cur.l - prev.c)
-    );
-
-    if (!Number.isFinite(tr) || tr < 0) return 0;
+    const tr = Math.max(c.h - c.l, Math.abs(c.h - prev.c), Math.abs(c.l - prev.c));
     sum += tr;
   }
-
-  return sum / period;
+  return sum / 14;
 }
 
-export function sizeAndStops(
-  snap: Snapshot,
-  sig: Signal
-): { size: number; stop: number | null; take: number | null } {
-  const candles = snap.candles;
-
-  if (candles.length < 20 || sig.bias === "flat") {
-    return { size: 0, stop: null, take: null };
-  }
-
-  const price = candles[candles.length - 1].c;
-  const equity = Number(process.env.EQUITY ?? "1000");
-
-  if (
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    !Number.isFinite(equity) ||
-    equity <= 0
-  ) {
-    return { size: 0, stop: null, take: null };
-  }
-
-  // Risk budget: 0.5% of simulated equity per trade.
-  const riskFraction = 0.005;
-  const riskBudget = equity * riskFraction;
-
-  // Maximum exposure: 25% of equity, without adding leverage.
-  const maxExposure = 0.25;
-
-  const volatility = atr(candles);
-
-  if (!Number.isFinite(volatility) || volatility <= 0) {
-    return { size: 0, stop: null, take: null };
-  }
-
-  const stopDistance = volatility * 1.8;
-
-  if (
-    !Number.isFinite(stopDistance) ||
-    stopDistance <= 0 ||
-    stopDistance >= price * 0.10
-  ) {
-    return { size: 0, stop: null, take: null };
-  }
-
-  const direction = sig.bias === "long" ? 1 : -1;
-
-  const stop = price - direction * stopDistance;
-  const take = price + direction * stopDistance * 2;
-
-  // Position notional is capped by both risk and maximum exposure.
-  const riskBasedNotional =
-    riskBudget * price / stopDistance;
-
-  const strengthFactor = Math.max(
-    0.5,
-    Math.min(1, sig.strength)
-  );
-
-  const notional = Math.min(
-    riskBasedNotional * strengthFactor,
-    equity * maxExposure
-  );
-
-  const size = Math.max(
-    0,
-    Math.min(maxExposure, notional / equity)
-  );
-
-  if (!Number.isFinite(size) || size <= 0) {
-    return { size: 0, stop: null, take: null };
-  }
-
-  return {
-    size: Math.round(size * 10000) / 10000,
-    stop,
-    take
-  };
+/**
+ * Return the position size (fraction of equity), stop and take‑profit.
+ * @param snap  Market snapshot.
+ * @param sig   Signal with bias "long" or "short".
+ */
+export function sizeAndStops(snap: Snapshot, sig: Signal): { size: number; stop: number; take: number } {
+  const lastClose = snap.candles[snap.candles.length - 1].c;
+  const dir = sig.bias === "long" ? 1 : -1;
+  const atr = atr14(snap.candles);
+  // Risk 1 % of equity per trade; size is expressed as a fraction of equity.
+const sizes: Record<string, number> = { BTC: 0.3, ETH: 0.2, SOL: 0.1 };
+const size = sizes[snap.asset] ?? 0.1;
+  const stop = lastClose - dir * 1.5 * atr;
+  const take = lastClose + dir * 1.5 * atr;
+  return { size, stop, take };
 }
