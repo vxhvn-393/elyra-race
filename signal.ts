@@ -1,147 +1,58 @@
-
 import type { Snapshot } from "./racer.js";
 import type { Regime } from "./regime.js";
 
-export type Signal = {
-  bias: "long" | "short" | "flat";
-  strength: number;
-  reason: string;
-};
+export type Bias = "long" | "short" | "flat";
+export type Signal = { bias: Bias; reason: string };
 
 function ema(values: number[], period: number): number {
-  if (values.length < period) return 0;
-
   const k = 2 / (period + 1);
-  let result = values[0];
-
-  for (let i = 1; i < values.length; i++) {
-    result = values[i] * k + result * (1 - k);
-  }
-
-  return result;
+  let out = values[0];
+  for (let i = 1; i < values.length; i++) out = values[i] * k + out * (1 - k);
+  return out;
 }
 
-function calculateRsi(values: number[], period = 14): number {
-  if (values.length <= period) return 50;
+// replays recent candles so a range trade stays open until the middle band
+function rangeBias(closes: number[]): Bias {
+  let pos: Bias = "flat";
+  for (let i = Math.max(19, closes.length - 48); i < closes.length; i++) {
+    const win = closes.slice(i - 19, i + 1);
+    const mid = win.reduce((a, b) => a + b, 0) / 20;
+    const sd = Math.sqrt(win.reduce((a, v) => a + (v - mid) ** 2, 0) / 20);
+    let gain = 0;
+    let loss = 0;
+    for (let j = i - 13; j <= i; j++) {
+      const d = closes[j] - closes[j - 1];
+      if (d > 0) gain += d;
+      else loss -= d;
+    }
+    const rsi = gain + loss === 0 ? 50 : (100 * gain) / (gain + loss);
+    const c = closes[i];
 
-  let gains = 0;
-  let losses = 0;
+    if (pos === "long" && c >= mid) pos = "flat";
+    else if (pos === "short" && c <= mid) pos = "flat";
 
-  for (let i = values.length - period; i < values.length; i++) {
-    const change = values[i] - values[i - 1];
-
-    if (change > 0) gains += change;
-    else losses -= change;
+    if (pos === "flat") {
+      if (c < mid - 2 * sd && rsi < 40) pos = "long";
+      else if (c > mid + 2 * sd && rsi > 60) pos = "short";
+    }
   }
-
-  if (gains === 0 && losses === 0) return 50;
-  if (losses === 0) return 100;
-  if (gains === 0) return 0;
-
-  const rs = gains / losses;
-  return 100 - 100 / (1 + rs);
+  return pos;
 }
 
-function flat(reason: string): Signal {
-  return { bias: "flat", strength: 0, reason };
-}
-
-export function signal(
-  snap: Snapshot,
-  regime: Regime
-): Signal {
-  const candles = snap.candles;
-
-  if (candles.length < 30) {
-    return flat("Not enough candles.");
+export function signal(snap: Snapshot, regime: Regime): { bias: Bias; reason: string } {
+  const closes = snap.candles.map((c) => c.c);
+  if (regime === "unknown" || closes.length < 28) {
+    return { bias: "flat", reason: "not enough data" };
   }
 
-  const closes = candles.map(c => c.c);
-
-  if (
-    closes.some(v => !Number.isFinite(v) || v <= 0)
-  ) {
-    return flat("Invalid market data.");
+  if (regime === "trending") {
+    const fast = ema(closes, 9);
+    const slow = ema(closes, 21);
+    if (fast > slow) return { bias: "long", reason: "trend: EMA9 above EMA21" };
+    if (fast < slow) return { bias: "short", reason: "trend: EMA9 below EMA21" };
+    return { bias: "flat", reason: "trend: EMAs equal" };
   }
 
-  const price = closes[closes.length - 1];
-  const previousPrice = closes[closes.length - 4];
-
-  const recent = closes.slice(-40);
-  const ema8 = ema(recent, 8);
-  const ema21 = ema(recent, 21);
-  const rsi = calculateRsi(closes, 14);
-
-  const momentum = (price - previousPrice) / previousPrice;
-  const separation = Math.abs(ema8 - ema21) / price;
-
-  if (
-    !Number.isFinite(ema8) ||
-    !Number.isFinite(ema21) ||
-    !Number.isFinite(rsi) ||
-    !Number.isFinite(momentum)
-  ) {
-    return flat("Invalid indicator values.");
-  }
-
-  if (regime !== "trending") {
-    return flat("Market filter: " + regime + ". No new entry.");
-  }
-
-  const bullish = ema8 > ema21 && price > ema21;
-  const bearish = ema8 < ema21 && price < ema21;
-
-  if (
-    bullish &&
-    rsi >= 50 &&
-    rsi <= 70 &&
-    momentum > -0.002
-  ) {
-    const strength = Math.min(
-      0.90,
-      0.60 + separation * 20 + Math.max(0, momentum) * 10
-    );
-
-    return {
-      bias: "long",
-      strength,
-      reason:
-        "LONG: bullish EMA alignment, RSI " +
-        rsi.toFixed(1) +
-        ", momentum " +
-        (momentum * 100).toFixed(3) +
-        "%."
-    };
-  }
-
-  if (
-    bearish &&
-    rsi >= 30 &&
-    rsi <= 50 &&
-    momentum < 0.002
-  ) {
-    const strength = Math.min(
-      0.90,
-      0.60 + separation * 20 + Math.max(0, -momentum) * 10
-    );
-
-    return {
-      bias: "short",
-      strength,
-      reason:
-        "SHORT: bearish EMA alignment, RSI " +
-        rsi.toFixed(1) +
-        ", momentum " +
-        (momentum * 100).toFixed(3) +
-        "%."
-    };
-  }
-
-  return flat(
-    "Trend not sufficiently confirmed. RSI " +
-    rsi.toFixed(1) +
-    ", regime " +
-    regime +
-    "."
-  );
+  const bias = rangeBias(closes);
+  return { bias, reason: bias === "flat" ? "range: no setup" : `range: ${bias} until middle band` };
 }
