@@ -1,0 +1,12 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {decide} from "./racer.js";
+import {sizeAndStops} from "./risk.js";
+const candles = Array.from({length:60},(_,i)=>({t:i*14400000,o:100+i,h:102+i,l:99+i,c:101+i,v:1}));
+const snap = {asset:"BTC",interval:"4h",candles};
+for(const interval of ["1m","5m"]) test(`reject ${interval}`,async()=>{await assert.rejects(decide({...snap,interval}));});
+test("short history",async()=>assert.equal((await decide({...snap,candles:candles.slice(0,10)})).action,"flat"));
+test("invalid data",async()=>{await assert.rejects(decide({...snap,candles:[{...candles[0],c:NaN}]}));});
+test("trend long",async()=>assert.equal((await decide(snap)).action,"long"));
+test("risk cap",()=>assert.ok(sizeAndStops(snap,{bias:"long",reason:"test"}).size<=1));
+test("no sizing floor",()=>assert.ok(sizeAndStops({...snap,asset:"SOL",candles:candles.map(c=>({...c,h:c.h*2,l:c.l/2}))},{bias:"long",reason:"test"}).size<.1));
