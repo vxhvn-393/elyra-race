@@ -1,27 +1,136 @@
-/*
- * THE CAR · puts the parts together: pit strategy → engine → brakes.
- * You rarely need to change this file: upgrade the parts instead.
- */
 import { regimeOf } from "./regime.js";
 import { signal } from "./signal.js";
 import { sizeAndStops } from "./risk.js";
 
-export type Candle = { t: number; o: number; h: number; l: number; c: number; v: number };
-export type Snapshot = { asset: string; interval: string; candles: Candle[]; funding?: number; openInterest?: number };
-export type Decision = { action: "long" | "short" | "flat"; size: number; stop: number | null; take: number | null; reason: string };
+export type Candle = {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+};
 
-/** the Arena sends the snapshot as JSON inside the task text */
+export type Snapshot = {
+  asset: string;
+  interval: string;
+  candles: Candle[];
+  funding?: number;
+  openInterest?: number;
+};
+
+export type Decision = {
+  action: "long" | "short" | "flat";
+  size: number;
+  stop: number | null;
+  take: number | null;
+  reason: string;
+  hold?: boolean;
+};
+
 export function parseSnapshot(text: string): Snapshot {
+
   const start = text.indexOf("{");
-  const s = JSON.parse(start >= 0 ? text.slice(start) : text) as Partial<Snapshot> & { closes?: number[] };
-  const candles = s.candles ?? (s.closes ?? []).map((c, i) => ({ t: i, o: c, h: c, l: c, c, v: 0 }));
-  return { asset: String(s.asset ?? "BTC"), interval: String(s.interval ?? "4h"), candles, funding: s.funding, openInterest: s.openInterest };
+
+  const s = JSON.parse(
+    start >= 0 ? text.slice(start) : text
+  ) as Partial<Snapshot> & {
+    closes?: number[];
+  };
+
+  const candles =
+    s.candles ?? (s.closes ?? []).map((c, i) => ({
+      t: i,
+      o: c,
+      h: c,
+      l: c,
+      c,
+      v: 0
+    }));
+
+  return {
+    asset: String(s.asset ?? "BTC"),
+    interval: String(s.interval ?? "4h"),
+    candles,
+    funding: s.funding,
+    openInterest: s.openInterest
+  };
 }
 
-export async function decide(snap: Snapshot): Promise<Decision> {
-  if (snap.candles.length < 20) return { action: "flat", size: 0, stop: null, take: null, reason: "Not enough candles to decide." };
+export async function decide(
+  snap: Snapshot
+): Promise<Decision> {
+
+  const flat = (
+    reason: string,
+    hold = false
+  ): Decision => ({
+    action: "flat",
+    size: 0,
+    stop: null,
+    take: null,
+    reason,
+    hold
+  });
+
+  if (
+    snap.interval !== "4h" ||
+    snap.candles.length < 28
+  ) {
+    return flat("Need 28 closed 4h candles", true);
+  }
+
+  if (
+    snap.candles.some((c, i) =>
+      ![c.t, c.o, c.h, c.l, c.c, c.v]
+        .every(Number.isFinite) ||
+      c.l <= 0 ||
+      c.h < Math.max(c.c, c.o) ||
+      c.l > Math.min(c.c, c.o) ||
+      c.v < 0 ||
+      (i > 0 && c.t <= snap.candles[i - 1].t)
+    )
+  ) {
+    return flat("Invalid market data", true);
+  }
+
   const regime = regimeOf(snap);
   const sig = signal(snap, regime);
-  if (sig.bias === "flat") return { action: "flat", size: 0, stop: null, take: null, reason: sig.reason };
-  return { action: sig.bias, ...sizeAndStops(snap, sig), reason: `${sig.reason} (regime: ${regime})` };
+
+  if (sig.bias === "flat") {
+    return flat(sig.reason);
+  }
+
+  const risk = sizeAndStops(snap, sig);
+
+  if (risk.size <= 0) {
+    return flat("Risk gate blocked exposure");
+  }
+
+  return {
+    action: sig.bias,
+    ...risk,
+    reason: sig.reason + " (regime: " + regime + ")"
+  };
+}
+
+export function targetForDecision(
+  d: Decision
+): number | null {
+
+  if (d.hold) return null;
+
+  if (d.action === "flat") return 0;
+
+  if (
+    !Number.isFinite(d.size) ||
+    d.size <= 0
+  ) {
+    return null;
+  }
+
+  return Math.round(
+    Math.min(1, d.size) *
+    (d.action === "long" ? 100 : -100)
+  ) / 100;
 }
