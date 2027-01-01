@@ -1,55 +1,134 @@
-/*
- * TEST TRACK · replays your racer on past candles.
- * Run it with: npm run backtest
- * This version adds realistic trading fees, calculates the worst drawdown
- * and uses a walk‑forward approach: the first 70 % of the data is used for
- * tuning (no output), the remaining 30 % is the test set that produces the
- * final statistics.
- */
+import { readFileSync } from "node:fs";
 import { candles } from "./data.js";
-import { decide } from "./racer.js";
+
+import {
+  decide,
+  targetForDecision,
+  type Candle
+} from "./racer.js";
 
 const asset = process.argv[2] ?? "BTC";
-const all = await candles(asset, "1m", 180); // 1‑minute candles for fine‑grained backtest
 
-// split into training (70 %) and testing (30 %) periods
-const splitIdx = Math.floor(all.length * 0.7);
-const train = all.slice(0, splitIdx);
-const test = all.slice(splitIdx);
+const all: Candle[] = process.argv[3]
+  ? JSON.parse(
+      readFileSync(process.argv[3], "utf8")
+    ).map((x: Candle) => ({
+      t: +x.t,
+      o: +x.o,
+      h: +x.h,
+      l: +x.l,
+      c: +x.c,
+      v: +x.v
+    }))
+  : await candles(asset, "4h", 90);
 
-const feeRate = 0.0005; // 0.05 % per side, typical for perpetuals
-let equity = 1;
-let maxEquity = 1;
-let worstDrawdown = 0;
-let wins = 0;
-let trades = 0;
+const step = 14400000;
 
-for (let i = 60; i < test.length - 1; i++) {
-  // build a snapshot for the decision: use the last 60 minutes of data
-  const snapshot = {
-    asset,
-    interval: "1m",
-    candles: test.slice(i - 60, i + 1),
-  };
-  const d = await decide(snapshot);
-  if (d.action === "flat") continue;
-
-  const entryPrice = test[i].c;
-  const exitPrice = test[i + 1].c;
-  const direction = d.action === "long" ? 1 : -1;
-  const grossMove = (exitPrice - entryPrice) / entryPrice * direction;
-  const netMove = grossMove - feeRate * 2; // fee on entry and exit
-  equity *= 1 + netMove;
-  trades++;
-  if (netMove > 0) wins++;
-
-  if (equity > maxEquity) maxEquity = equity;
-  const drawdown = (maxEquity - equity) / maxEquity;
-  if (drawdown > worstDrawdown) worstDrawdown = drawdown;
+if (
+  all.length < 61 ||
+  all.some((b, i) =>
+    ![b.t, b.o, b.h, b.l, b.c, b.v]
+      .every(Number.isFinite) ||
+    b.l <= 0 ||
+    b.h < Math.max(b.o, b.c) ||
+    b.l > Math.min(b.o, b.c) ||
+    b.v < 0 ||
+    (i > 0 && b.t - all[i - 1].t !== step)
+  )
+) {
+  throw new Error("Invalid 4h candles");
 }
 
-const winRate = trades ? Math.round((wins / trades) * 100) : 0;
-const totalReturn = ((equity - 1) * 100).toFixed(1);
-const drawdownPct = (worstDrawdown * 100).toFixed(1);
+const start = process.argv[4]
+  ? Date.parse(process.argv[4])
+  : all[
+      Math.max(60, Math.floor(all.length * 0.7))
+    ].t;
 
-console.log(`${asset} · ${trades} trades · win rate ${winRate}% · return ${totalReturn}% · worst drawdown ${drawdownPct}%`);
+const end = process.argv[5]
+  ? Date.parse(process.argv[5])
+  : all.at(-1)!.t + step;
+
+const fee = Number(
+  process.env.BACKTEST_FEE_RATE ?? 0.0005
+);
+
+if (
+  ![start, end, fee].every(Number.isFinite) ||
+  start >= end ||
+  fee < 0 ||
+  fee > 0.01
+) {
+  throw new Error("Invalid replay arguments");
+}
+
+let pos = 0;
+let eq = 1;
+let peak = 1;
+let dd = 0;
+let orders = 0;
+let active = 0;
+let periods = 0;
+
+for (let i = 60; i < all.length; i++) {
+
+  const b = all[i];
+
+  if (b.t < start || b.t + step > end) {
+    continue;
+  }
+
+  const d = await decide({
+    asset,
+    interval: "4h",
+    candles: all.slice(i - 60, i)
+  });
+
+  const target = targetForDecision(d) ?? pos;
+
+  if (target !== pos) orders++;
+
+  const exit =
+    all[i + 1]?.t === b.t + step &&
+    all[i + 1].t < end
+      ? all[i + 1].o
+      : b.c;
+
+  eq *= Math.max(
+    0,
+    1 +
+    target * (exit / b.o - 1) -
+    fee * Math.abs(target - pos)
+  );
+
+  pos = target;
+
+  peak = Math.max(peak, eq);
+  dd = Math.max(dd, 1 - eq / peak);
+
+  periods++;
+
+  if (pos !== 0) active++;
+}
+
+if (!periods) {
+  throw new Error("No replay periods");
+}
+
+eq *= 1 - fee * Math.abs(pos);
+
+dd = Math.max(dd, 1 - eq / peak);
+
+console.log(JSON.stringify({
+  asset,
+  interval: "4h",
+  periods,
+  orders,
+  active,
+  fee,
+  returnPct: +((eq - 1) * 100).toFixed(4),
+  maxDrawdownPct: +(dd * 100).toFixed(4)
+}, null, 2));
+
+// Offline signal and sizing replay.
+// Does not simulate live SL/TP or daily equity protection.
