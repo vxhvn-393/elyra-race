@@ -1,51 +1,47 @@
-# Strategy research and validation
+# VXHVN-393 — Strategy results
 
-## Strategy identity
-This racer combines persistent EMA5/EMA20 regime classification with EMA9/EMA21 trend direction and a separate mean-reversion engine. The latter replays Bollinger Bands (20 periods, two standard deviations) with RSI14 thresholds of 40 and 60, retaining range trades until the middle band. The original signal and regime modules are unchanged.
+Date: 2027-01-02 (Vietnam time).
+Baseline: b41fad1b480c7e10c06804d6f56faadc7803de60.
 
-## Configuration
-| Parameter | Value |
-|---|---|
-| Markets | BTC, ETH, SOL |
-| Candle interval | 4h, closed candles |
-| Poll delay | 15 minutes after each cycle |
-| Base exposure | 0.20x |
-| Market weights | BTC 1.5, ETH 1, SOL 0.5 |
-| Absolute cap | 1.00x per market |
-| Formula cap | BTC 0.60x, ETH 0.40x, SOL 0.20x |
-| Mandatory minimum | None |
-| Stop / take metadata | 1.5 ATR each |
+## Live observations
+Completed runs #10, #12 and #14 logged 4, 3 and 0 fills respectively. All seven were long target changes. No order rejection was logged. The old runner did not log neutral decisions or successful heartbeats, so the exact individual reasons for the zero-fill run are unknown.
 
-Sizing = min(1, 0.20 × market weight × min(2, 0.02 / relative ATR)). Zero ATR produces zero exposure. The order interface rounds to two decimal places. Stop and take values are decision metadata, not independently executed protective orders by arena.ts.
+## Changes
+- Retain EMA5/20 regime, EMA9/21 trend, Bollinger 20/2 and RSI14 range rules.
+- Valid flat decisions target zero; unknown regime, insufficient history and invalid risk hold. Invalid snapshots throw without orders.
+- Centralize signed target mapping and cap 1.00x. Preserve base 0.20x, BTC/ETH/SOL weights 1.5/1/0.5, ATR14 scaling and no forced minimum.
+- Retain closed 4h candles, 15-minute polling, 61-second order spacing, SDK, key mapping and workflow.
+- Recognize exact already-held responses; log all decisions and successful heartbeats. Stop/take metadata is not enforced by Arena.
 
-## Baseline and changes
-The original live data default was already 4h, but the backtest requested 1m candles and ignored position size. The revised replay uses 4h candles, signed target exposure and fees proportional to changes in exposure. The original fixed BTC/ETH/SOL targets of 0.30/0.20/0.10 are replaced by volatility-adjusted sizing. Neutral signals preserve exposure except a range exit when a range position is tracked. No claim of improved returns is made.
-
-## Deterministic tests
-Seven tests executed successfully on Node 22.16.0 after TypeScript emission: reject 1m, reject 5m, short history, invalid data, trend long, risk cap, no sizing floor. TypeScript reported missing local Node type declarations; full-project type checking is not verified.
+## Local checks
+Node v24.24.0: TypeScript compilation of arena, backtest, strategy and test imports passed.
+Strategy: 10/10 tests passed.
+Mocked order responses: 6/6 passed (success, unchanged with/without period, 429, 401, 500).
+No wallet or live orders were used.
 
 ## Historical replay
-Source: Hyperliquid public candle API. The replay requests 120 days of closed 4h candles, uses a 60-candle rolling window and defaults to the final 30% of observations. No parameter fitting is performed. Each decision is evaluated against the next close, with a 0.05% fee per unit of changed exposure. Drawdown is measured at candle closes. Funding, slippage and final liquidation fees are excluded. Execution at the decision close is an approximation. Monthly windows start flat.
+Existing Hyperliquid public 4h candle archives collected 2027-01-01. November and December 2026 UTC, independent flat starts, prior 60 closed candles, next-open execution, 0.05% one-way turnover fee and final flatten fee. Baseline follows old range-only exit mapping; candidate uses centralized targets. Drawdown sampled at 4h boundaries. Entries count opens or reversals; changes also count resizing and exits, excluding final accounting flatten. No historical funding, slippage, liquidation, intrabar stops or real Arena fills.
 
-| Market | November 2026 return / drawdown / changes | December 2026 return / drawdown / changes |
-|---|---|---|
-| BTC | Not measured | Not measured |
-| ETH | Not measured | Not measured |
-| SOL | Not measured | Not measured |
+| Month | Asset | Entries old/new | Changes old/new | Return % old/new | Max DD % old/new |
+|---|---|---:|---:|---:|---:|
+| 2026-11 | BTC | 5 / 6 | 76 / 79 | 12.2718 / 11.8825 | 2.8107 / 3.1477 |
+| 2026-11 | ETH | 2 / 5 | 79 / 82 | 6.2762 / 7.1226 | 3.0603 / 1.8907 |
+| 2026-11 | SOL | 5 / 8 | 58 / 63 | 1.8810 / 1.8744 | 1.9298 / 1.0220 |
+| 2026-12 | BTC | 10 / 12 | 88 / 93 | -4.4798 / -4.7569 | 7.9232 / 7.4943 |
+| 2026-12 | ETH | 8 / 14 | 73 / 81 | -5.1084 / -3.6975 | 6.0724 / 5.6221 |
+| 2026-12 | SOL | 8 / 12 | 57 / 62 | 0.2154 / 0.6751 | 1.3998 / 0.8430 |
 
-No historical market replay or baseline comparison has been verified in this environment.
+Total entries 38 -> 57; target changes 431 -> 460. Drawdown decreased in 5/6 samples; returns improved in 3/6. Two alternatives that relaxed entry criteria produced more trades but weaker return results in 4/6 samples. They were not selected. These data influenced the choice, so this is not independent out-of-sample validation or proof of better profitability.
+
+Archive SHA-256:
+- BTC: df6560960853ddc29e52de09287b00e2abfe9a343d6976c5f1a5a8f51b8ac6de
+- ETH: 6138e8dcc38792ec76f532032e1aa5b89f4346372019255845124c15aecd2efc
+- SOL: aa4a1cf2c2ea865a0d652b24704c3fea9abd454a8a8b7f338ca0ade16e11b1bd
 
 ## Reproduction
-```sh
-npm install
-npm test
-for asset in BTC ETH SOL; do
-  npm run backtest -- "$asset" 2026-11-01 2026-12-01
-  npm run backtest -- "$asset" 2026-12-01 2027-01-01
-  npm run practice -- "$asset"
-done
-```
-Historical windows require sufficient API history at execution time. Practice commands are local snapshots, not official Garage laps.
+- npm test
+- npm run backtest -- BTC path/to/BTC.json 2026-11-01 2026-12-01
+- Repeat for ETH, SOL and the December window. Baseline comparison used a separate next-open replay with old target mapping.
 
-## Limitations and operational validation
-Live fills, official Garage laps, Quality Check and full type checking are unverified. Position and range state are process-local and reset on restart. The poll delay excludes order processing and one-minute throttling. Range exits depend on tracked range state; a regime transition may change that state. Exposure caps do not guarantee a drawdown limit. Historical results are not guarantees of future performance.
+## Practice and deployment
+No local practice or official Garage laps executed for this revision. New live behavior and Quality Check score remain unverified. Position cache resets with process restarts; exact unchanged responses reconcile targets when encountered.
